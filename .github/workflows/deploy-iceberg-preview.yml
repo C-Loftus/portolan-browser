@@ -40,6 +40,10 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm run test:unit
       - run: pnpm run build
+      # public/CNAME names the org's live domain. On the fork, it would move
+      # the Pages site to that domain. The fork serves the preview on its
+      # own address, so the deploy leaves the file out.
+      - run: rm -f dist/CNAME
       - uses: peaceiris/actions-gh-pages@373f7f263a76c20808c831209c920827a82a2847 # v3
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
