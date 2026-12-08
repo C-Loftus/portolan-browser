@@ -1,0 +1,55 @@
+# Preview deploy for the Iceberg support pull request (#150).
+#
+# The workflow builds the browser from this branch and publishes it to GitHub
+# Pages on the fork that holds the branch. A maintainer can then test the
+# Iceberg viewer in a web browser, with no local setup. The build has no
+# default catalog. The catalog URL goes in the address, as for any other
+# catalog. Example:
+#
+#   https://<pages host>/portolan-browser/#/external/data.source.coop/c-loftus/iceberg-geo-test-fixtures/catalog.json
+#
+# The Run workflow button appears only for a workflow on the default branch.
+# This file is not on main, so a push to the preview branch starts it.
+#
+# This file exists only on the preview branch. Do not merge it into main.
+name: Deploy Iceberg preview
+on:
+  push:
+    branches:
+      - preview/iceberg-support
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      # A project site is served under /<repository name>/.
+      SB_pathPrefix: "/${{ github.event.repository.name }}/"
+      SB_historyMode: "hash"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 10
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 'lts/*'
+          cache: 'pnpm'
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run test:unit
+      - run: pnpm run build
+      # public/CNAME names the org's live domain. On the fork, it would move
+      # the Pages site to that domain. The fork serves the preview on its
+      # own address, so the deploy leaves the file out.
+      - run: rm -f dist/CNAME
+      - uses: peaceiris/actions-gh-pages@373f7f263a76c20808c831209c920827a82a2847 # v3
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_dir: dist
+          exclude_assets: 'report.html'
