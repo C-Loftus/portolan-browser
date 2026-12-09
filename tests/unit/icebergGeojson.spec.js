@@ -11,7 +11,7 @@ const icebird = vi.hoisted(() => ({
 vi.mock('icebird', () => icebird)
 
 import {
-  geometryBbox, geometryColumns, loadGeoJsonFromIceberg, loadIcebergRows, loadIcebergSnapshots, summarizeSnapshots,
+  geometryBbox, geometryColumns, loadGeoJsonFromIceberg, loadIcebergRows, loadIcebergSnapshots, snapshotMetadataFiles, summarizeSnapshots,
 } from '../../src/utils/iceberg.js'
 import { rebasedResolver } from '../../src/utils/icebirdPatches/rebaseLocation.js'
 import { verifiedResolver } from '../../src/utils/icebirdPatches/shortReads.js'
@@ -539,6 +539,98 @@ describe('summarizeSnapshots', () => {
     expect(summarizeSnapshots({ snapshots: [{ 'snapshot-id': 1n }] })[0]).toMatchObject({
       timestamp: null, operation: null, rows: null, files: null, current: false,
     })
+  })
+})
+
+describe('snapshotMetadataFiles', () => {
+  const META = 'https://example.com/wh/tbl/metadata/00003-c.metadata.json'
+  const table = (extra = {}) => ({
+    location: 's3://bucket/wh/tbl',
+    'current-snapshot-id': 3n,
+    'last-updated-ms': 3005,
+    snapshots: [
+      { 'snapshot-id': 1n, 'timestamp-ms': 1000 },
+      { 'snapshot-id': 2n, 'timestamp-ms': 2000 },
+      { 'snapshot-id': 3n, 'timestamp-ms': 3000 },
+    ],
+    'metadata-log': [
+      { 'metadata-file': 's3://bucket/wh/tbl/metadata/00000-z.metadata.json', 'timestamp-ms': 500 },
+      { 'metadata-file': 's3://bucket/wh/tbl/metadata/00001-a.metadata.json', 'timestamp-ms': 1004 },
+      { 'metadata-file': 's3://bucket/wh/tbl/metadata/00002-b.metadata.json', 'timestamp-ms': 2003 },
+    ],
+    ...extra,
+  })
+
+  it('links each snapshot to the file its commit wrote, in the folder of the URL', () => {
+    const files = snapshotMetadataFiles(table(), META)
+
+    expect(files.get('1')).toEqual({ url: 'https://example.com/wh/tbl/metadata/00001-a.metadata.json', exact: true })
+    expect(files.get('2')).toEqual({ url: 'https://example.com/wh/tbl/metadata/00002-b.metadata.json', exact: true })
+    expect(files.get('3')).toEqual({ url: META, exact: true })
+  })
+
+  it('links a snapshot with no file in the log to the current file', () => {
+    const metadata = table({ 'metadata-log': [table()['metadata-log'][2]] })
+    const files = snapshotMetadataFiles(metadata, META)
+
+    expect(files.get('1')).toEqual({ url: META, exact: false })
+    expect(files.get('2').exact).toBe(true)
+  })
+
+  it('does not take a file written after the next snapshot', () => {
+    const metadata = table({ 'metadata-log': [
+      { 'metadata-file': 's3://bucket/wh/tbl/metadata/00002-b.metadata.json', 'timestamp-ms': 2003 },
+    ] })
+
+    expect(snapshotMetadataFiles(metadata, META).get('1')).toEqual({ url: META, exact: false })
+  })
+
+  it('does not call the current file exact for another snapshot after a rollback', () => {
+    // The table rolled back from snapshot 3 to snapshot 2. The file that made 3
+    // current is gone from the log, so the only file after 3 is the current one.
+    const metadata = table({
+      'current-snapshot-id': 2n,
+      'last-updated-ms': 3500,
+      'metadata-log': [table()['metadata-log'][0], table()['metadata-log'][1], table()['metadata-log'][2]],
+    })
+    const files = snapshotMetadataFiles(metadata, META)
+
+    expect(files.get('2')).toEqual({ url: META, exact: true })
+    expect(files.get('3')).toEqual({ url: META, exact: false })
+  })
+
+  it('uses an http(s) location in the log as it is', () => {
+    const metadata = table({ 'metadata-log': [
+      { 'metadata-file': 'https://old.example/tbl/metadata/00001-a.metadata.json', 'timestamp-ms': 1004 },
+    ] })
+
+    expect(snapshotMetadataFiles(metadata, META).get('1'))
+      .toEqual({ url: 'https://old.example/tbl/metadata/00001-a.metadata.json', exact: true })
+  })
+
+  it('falls back to the current file for a logged file outside the table metadata folder', () => {
+    const metadata = table({ 'metadata-log': [
+      { 'metadata-file': 's3://other-bucket/moved/00001-a.metadata.json', 'timestamp-ms': 1004 },
+      { 'metadata-file': 's3://bucket/wh/tbl/metadata/00002-b.metadata.json', 'timestamp-ms': 2003 },
+    ] })
+    const files = snapshotMetadataFiles(metadata, META)
+
+    expect(files.get('1')).toEqual({ url: META, exact: false })
+    expect(files.get('2').exact).toBe(true)
+  })
+
+  it('falls back to the current file when the table names no location', () => {
+    const metadata = table({ location: undefined })
+
+    expect(snapshotMetadataFiles(metadata, META).get('1')).toEqual({ url: META, exact: false })
+  })
+
+  it('adds the link to the snapshot summary when a URL is given', () => {
+    const [newest, , oldest] = summarizeSnapshots(table(), META)
+
+    expect(newest).toMatchObject({ id: '3', metadataUrl: META, metadataExact: true })
+    expect(oldest.metadataUrl).toBe('https://example.com/wh/tbl/metadata/00001-a.metadata.json')
+    expect(summarizeSnapshots(table())[0].metadataUrl).toBe(null)
   })
 })
 
