@@ -2,8 +2,9 @@
   <div :class="{cc: true, [cssStacType]: true, empty: !hasCatalogs && !hasItems}" :key="data.id">
     <section v-if="isCollection" class="hero-map">
       <MapView
-        ref="mapView" :stac="data" v-bind="mapData" :icebergSnapshots="icebergSnapshots"
-        @select-snapshot="selectIcebergSnapshot" @show-tiles="showIcebergTiles" @changed="dataChanged"
+        ref="mapView" :stac="data" :showQueries="showQueryOnMap" @query-shown="mapShowsQuery = $event"
+        v-bind="mapData"
+        @changed="dataChanged"
         @empty="handleEmptyMap" popover
         hideFootprint
       />
@@ -46,22 +47,28 @@
         <Assets v-if="hasItemAssets && !hasItems" :assets="itemAssets" :definition="true" />
         <div class="data-previews">
           <ParquetViewer
-            v-if="hasAssets" ref="parquetViewer" :assets="assets" @zoom-to-bbox="zoomToBbox"
+            v-if="hasAssets" v-model:showOnMap="showQueryOnMap" :showingQuery="mapShowsQuery" :assets="assets"
+            @zoom-to-bbox="zoomToBbox"
             @highlight-bbox="highlightBbox"
             @query-change="setParquetQuery" @query-start="clearMapForQuery"
             @query-failed="restoreMapAfterQuery"
           />
           <IcebergViewer
-            v-if="hasAssets" ref="icebergViewer" :assets="assets" @zoom-to-bbox="zoomToBbox"
+            v-if="hasAssets" v-model:showOnMap="showQueryOnMap" :showingQuery="mapShowsQuery" :assets="assets"
+            @zoom-to-bbox="zoomToBbox"
             @highlight-bbox="highlightBbox" @page-change="setIcebergView" @query-start="clearMapForQuery" @query-failed="restoreMapAfterQuery"
-            @snapshots-change="icebergSnapshots = $event"
           />
         </div>
-        <Providers v-if="providers" :providers="providers" />
-        <MetadataGroups class="mb-4" :type="data.type" :data="data" :ignoreFields="ignoredMetadataFields" />
+        <Providers v-if="providers && isCollection" :providers="providers" />
+        <MetadataGroups v-if="isCollection" class="mb-4" :type="data.type" :data="data" :ignoreFields="ignoredMetadataFields" />
         <LinkList v-if="linkPosition === 'right'" :title="$t('additionalResources')" :links="additionalLinks" />
         <WidgetHook id="view-catalog-meta-end" />
       </b-col>
+      <CatalogRail v-if="!isCollection">
+        <CompactLinkList v-if="linkPosition === 'rail'" :title="$t('additionalResources')" :links="additionalLinks" />
+        <Providers v-if="providers" :providers="providers" />
+        <MetadataGroups class="mb-4" :type="data.type" :data="data" :ignoreFields="ignoredMetadataFields" />
+      </CatalogRail>
       <b-col class="catalogs-container" v-if="hasCatalogs">
         <WidgetHook id="view-catalog-catalogs-start" />
         <Catalogs
@@ -92,6 +99,7 @@
 <script>
 import { defineComponent, defineAsyncComponent } from 'vue';
 import { mapState, mapGetters } from 'vuex';
+import CatalogRail from '../components/CatalogRail.vue';
 import Catalogs from '../components/Catalogs.vue';
 import Description from '../components/Description.vue';
 import Items from '../components/Items.vue';
@@ -118,8 +126,10 @@ export default defineComponent({
     BCollapse,
     BIconChevronDown,
     BIconChevronUp,
+    CatalogRail,
     Catalogs,
     CollectionLink: defineAsyncComponent(() => import('../components/CollectionLink.vue')),
+    CompactLinkList: defineAsyncComponent(() => import('../components/CompactLinkList.vue')),
     DeprecationNotice: defineAsyncComponent(() => import('../components/DeprecationNotice.vue')),
     Description,
     Items,
@@ -140,9 +150,11 @@ export default defineComponent({
   ],
   data() {
     return {
+      // The "Show on map" box of the data previews, which both previews share.
+      showQueryOnMap: false,
+      // The map draws a query result now, in place of the tiles.
+      mapShowsQuery: false,
       thumbnailOpen: false,
-      // The snapshots of the Iceberg table in the data preview, for the map's picker.
-      icebergSnapshots: null,
       filters: {},
       loadingCollections: null,
       isSearchingCollections: false,
@@ -167,6 +179,10 @@ export default defineComponent({
     linkPosition() {
       if (this.additionalLinks.length === 0) {
         return null;
+      }
+      // A catalog page shows the links in the side rail.
+      if (!this.isCollection) {
+        return "rail";
       }
       if (this.isCollection || !this.hasThumbnails) {
         return "right";
@@ -372,15 +388,6 @@ export default defineComponent({
     restoreMapAfterQuery() {
       this.$refs.mapView?.restoreAfterQuery?.();
     },
-    selectIcebergSnapshot(id, options) {
-      this.$refs.icebergViewer?.selectSnapshot?.(id, options);
-    },
-    // The map's snapshot picker asked for the tiles again. A query in either
-    // data preview hides the tiles, so both queries are cleared.
-    showIcebergTiles() {
-      this.$refs.icebergViewer?.clearQuery?.();
-      this.$refs.parquetViewer?.clearQuery?.();
-    },
     setIcebergView(view) {
       if (this.$refs.mapView?.setIcebergView) {
         this.$refs.mapView.setIcebergView(view);
@@ -435,8 +442,7 @@ export default defineComponent({
     // The notice sits at the top left of the map, which the site header
     // covers in the hero layout. Push it down by the same offset, or the
     // reason a layer does not draw never reaches the screen.
-    .map-textcontrol,
-    .map-snapshotpicker {
+    .map-textcontrol {
       top: 160px;
     }
   }
